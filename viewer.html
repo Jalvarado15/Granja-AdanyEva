@@ -26,10 +26,27 @@ h2{font-size:15px;margin:10px 0 4px}
 #slider{flex:1;min-width:160px;accent-color:#ffd35a}
 #aviso{color:#ffd35a}
 @media(max-width:760px){main{grid-template-columns:1fr}}
+[hidden]{display:none!important}
+nav{display:flex;gap:6px;margin-bottom:12px}
+nav button[aria-selected=true]{background:#ffd35a}
+.hoja{background:var(--panel);color:var(--tinta);border:4px solid var(--madera);padding:12px;margin-bottom:12px}
+fieldset{border:2px solid var(--madera);margin:8px 0;display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px}
+legend{font-weight:700}
+.campo{display:flex;flex-direction:column;font-size:12px;gap:2px}
+.campo input{font:inherit;padding:4px;width:100%}
+.campo input[type=checkbox]{width:auto;align-self:start}
+.campo input.error{outline:3px solid var(--alerta);background:#f8d5cd}
+.msg{margin:6px 0;font-weight:700}
+.msg.mal{color:#a12f1d}
 </style>
 </head>
 <body>
 <h1>Granja Adán y Eva</h1>
+<nav role="tablist">
+  <button role="tab" id="tabVisor" aria-selected="true">Visor</button>
+  <button role="tab" id="tabEditor" aria-selected="false">Editor de perfiles y reglas</button>
+</nav>
+<div id="vista">
 <header>
   <label class="archivo">Cargar log (.jsonl)<input id="logFile" type="file" accept=".jsonl"></label>
   <label class="archivo">Cargar mapa (opcional)<input id="mapFile" type="file" accept=".json"></label>
@@ -47,6 +64,21 @@ h2{font-size:15px;margin:10px 0 4px}
   <canvas id="mapa" aria-label="Mapa de la granja"></canvas>
   <aside id="panel">Sin datos todavía.</aside>
 </main>
+</div>
+<section id="editor" hidden>
+  <div class="hoja">
+    <label class="archivo">Cargar profiles/agents.json<input id="agFile" type="file" accept=".json"></label>
+    <p class="msg" id="agMsg" role="status"></p>
+    <div id="agForm"></div>
+    <button id="agBajar" disabled>Descargar agents.json</button>
+  </div>
+  <div class="hoja">
+    <label class="archivo">Cargar world_rules.json<input id="wrFile" type="file" accept=".json"></label>
+    <p class="msg" id="wrMsg" role="status"></p>
+    <div id="wrForm"></div>
+    <button id="wrBajar" disabled>Descargar world_rules.json</button>
+  </div>
+</section>
 <script>
 "use strict";
 const DEF={tile_size:32,cols:24,rows:14,zones:{
@@ -234,6 +266,120 @@ $("slider").oninput=e=>mostrar(+e.target.value);
 
 dibujarFondo();
 requestAnimationFrame(cuadro);
+
+// ---- Editor de perfiles y reglas ----
+function pestana(editor){
+  if(editor)pausar(true);
+  $("vista").hidden=editor;$("editor").hidden=!editor;
+  $("tabVisor").setAttribute("aria-selected",!editor);
+  $("tabEditor").setAttribute("aria-selected",editor);
+}
+$("tabVisor").onclick=()=>pestana(false);
+$("tabEditor").onclick=()=>pestana(true);
+
+// Especificaciones: [tipo, min, max]
+const NAT=["int",0],PCT=["int",0,100],PREF=["num",.2,2.5],PROB=["num",0,1],ENT=["int"],POS=["num",0];
+const AUTO={umbral_iniciativa:[["num",0,100],60],cooldown_accion:[NAT,2],prob_cambio_rumbo:[PROB,.25],ventana_memoria:[NAT,6]};
+const REGLAS={
+  hard_rules:{hambre_critica:[PCT,20],energia_critica:[PCT,20],forzar_supervivencia_si_comida_cero:[["bool"],true],max_compartir_por_tick:[NAT,2]},
+  decay:{animo_por_tick:[POS,0],relacion_sin_interaccion:[POS,0],extra_aislarse_relacion:[POS,0]},
+  zone_regen:{espacio_por_tick:[ENT,1],comida_cosecha_min:[NAT,1],comida_cosecha_max:[NAT,3]},
+  events_chance:{prob_evento:[PROB,0],lluvia_delta_espacio:[ENT,0],abundancia_delta_comida:[ENT,0]}};
+const datos={ag:null,wr:null};
+const esObj=o=>o!==null&&typeof o==="object"&&!Array.isArray(o);
+
+function aviso(k,t,mal){const m=$(k+"Msg");m.textContent=t;m.className="msg"+(mal?" mal":"")}
+function grupo(padre,titulo){
+  const f=document.createElement("fieldset");texto(f,"legend",titulo);padre.append(f);return f;
+}
+function campo(padre,obj,clave,[tipo,min,max],nombre=clave){
+  const l=document.createElement("label"),i=document.createElement("input"),v=obj[clave];
+  l.className="campo";texto(l,"span",nombre+(min!==undefined?` (${min}${max!==undefined?" a "+max:" o más"})`:""));
+  const numero=tipo==="int"||tipo==="num";
+  i.type=tipo==="bool"?"checkbox":numero?"number":"text";
+  if(numero)i.step=tipo==="int"?"1":"any";
+  if(tipo==="bool")i.checked=v===true;
+  else i.value=tipo==="lista"?(Array.isArray(v)?v.join(", "):""):v??"";
+  const validar=()=>{
+    let n=i.value,ok=true;
+    if(tipo==="bool")n=i.checked;
+    else if(numero){
+      n=i.value.trim()===""?NaN:Number(i.value);
+      ok=Number.isFinite(n)&&(tipo!=="int"||Number.isInteger(n))&&(min===undefined||n>=min)&&(max===undefined||n<=max);
+    }else if(tipo==="lista")n=i.value.split(",").map(x=>x.trim()).filter(Boolean);
+    else ok=n.trim()!=="";
+    i.classList.toggle("error",!ok);i.setAttribute("aria-invalid",!ok);
+    if(ok)obj[clave]=n;
+  };
+  i.oninput=validar;l.append(i);padre.append(l);validar();
+}
+// Completa la sección con defaults y crea sus campos (conserva claves extra)
+function seccion(padre,obj,clave,esquema,titulo=clave){
+  if(obj[clave]===undefined)obj[clave]={};
+  if(!esObj(obj[clave]))throw new Error(`'${clave}' debe ser un objeto`);
+  const g=grupo(padre,titulo);
+  for(const [k,[spec,def]] of Object.entries(esquema)){
+    if(obj[clave][k]===undefined)obj[clave][k]=def;
+    campo(g,obj[clave],k,spec);
+  }
+}
+
+function formAgentes(d){
+  if(!Array.isArray(d)||!d.length)throw new Error("debe ser una lista de agentes");
+  const ids=new Set(),form=$("agForm");
+  d.forEach((a,n)=>{
+    if(!esObj(a)||!a.id||!a.nombre||!esObj(a.estado)||!esObj(a.preferencias))
+      throw new Error(`agente ${n+1}: faltan id, nombre, estado o preferencias`);
+    if(ids.has(a.id))throw new Error(`id repetido: ${a.id}`);
+    ids.add(a.id);
+    const caja=document.createElement("details");caja.open=true;
+    texto(caja,"summary",`${a.nombre} (${a.id})`);form.append(caja);
+    const g=grupo(caja,"Perfil");
+    campo(g,a,"rasgos",["lista"],"rasgos (separados por coma)");
+    campo(g,a,"objetivo",["texto"]);campo(g,a,"estilo_social",["texto"]);
+    const e=grupo(caja,"Estado inicial");
+    for(const k of ["energia","hambre","animo","relacion_con_otros"])campo(e,a.estado,k,PCT);
+    const p=grupo(caja,"Preferencias");
+    for(const k of Object.keys(ICONO)){a.preferencias[k]??=1;campo(p,a.preferencias,k,PREF)}
+    seccion(caja,a,"autonomia",AUTO);
+  });
+}
+function formReglas(d){
+  if(!esObj(d)||!esObj(d.world_resources)||!esObj(d.hard_rules)||!Array.isArray(d.actions))
+    throw new Error("faltan world_resources, hard_rules o actions");
+  const form=$("wrForm"),g=grupo(form,"Simulación");
+  campo(g,d,"ticks",["int",1]);campo(g,d,"seed",ENT);
+  campo(g,d.world_resources,"comida",NAT);campo(g,d.world_resources,"energia_espacio",NAT);
+  for(const [k,esquema] of Object.entries(REGLAS))seccion(form,d,k,esquema);
+}
+
+function editor(k,construir,nombre){
+  $(k+"File").onchange=async e=>{
+    const f=e.target.files[0];if(!f)return;
+    datos[k]=null;$(k+"Form").textContent="";$(k+"Bajar").disabled=true;
+    try{
+      const d=JSON.parse((await f.text()).replace(/^﻿/,""));
+      construir(d);datos[k]=d;$(k+"Bajar").disabled=false;
+      aviso(k,`${f.name} cargado.`);
+    }catch(err){
+      $(k+"Form").textContent="";
+      aviso(k,`No se pudo cargar ${f.name}: ${err.message}. Corrige el archivo y vuelve a cargarlo.`,true);
+    }
+    e.target.value="";
+  };
+  $(k+"Bajar").onclick=()=>{
+    const malos=$(k+"Form").querySelectorAll(".error");
+    if(malos.length){aviso(k,`Descarga bloqueada: corrige ${malos.length} campo(s) en rojo.`,true);malos[0].closest("details")?.setAttribute("open","");malos[0].focus();return}
+    const z=datos[k].zone_regen;
+    if(z&&z.comida_cosecha_min>z.comida_cosecha_max){aviso(k,"Descarga bloqueada: comida_cosecha_min supera a comida_cosecha_max.",true);return}
+    const a=document.createElement("a");
+    a.href=URL.createObjectURL(new Blob([JSON.stringify(datos[k],null,2)+"\n"],{type:"application/json;charset=utf-8"}));
+    a.download=nombre;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    aviso(k,`${nombre} descargado.`);
+  };
+}
+editor("ag",formAgentes,"agents.json");
+editor("wr",formReglas,"world_rules.json");
 </script>
 </body>
 </html>

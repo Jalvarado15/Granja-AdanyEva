@@ -2,19 +2,23 @@
   {
     "id": "adan",
     "nombre": "Adán",
-    "rasgos": ["curioso", "pragmático", "directo"],
+    "rasgos": [
+      "curioso",
+      "pragmático",
+      "directo"
+    ],
     "objetivo": "explorar el entorno y mantener recursos estables",
     "estilo_social": "colaborativo_cauto",
     "estado": {
-      "energia": 80,
-      "hambre": 25,
-      "animo": 65,
-      "relacion_con_otros": 50
+      "energia": 100,
+      "hambre": 0,
+      "animo": 0,
+      "relacion_con_otros": 0
     },
     "preferencias": {
       "buscar_recurso": 1.3,
-      "compartir": 1.0,
-      "descansar": 1.0,
+      "compartir": 1,
+      "descansar": 1,
       "conversar": 0.9,
       "aislarse": 0.7
     },
@@ -29,17 +33,21 @@
   {
     "id": "eva",
     "nombre": "Eva",
-    "rasgos": ["observadora", "empática", "creativa"],
+    "rasgos": [
+      "observadora",
+      "empática",
+      "creativa"
+    ],
     "objetivo": "entender la convivencia y generar vínculos",
     "estilo_social": "abierto_selectivo",
     "estado": {
       "energia": 80,
       "hambre": 25,
       "animo": 70,
-      "relacion_con_otros": 55
+      "relacion_con_otros": 0
     },
     "preferencias": {
-      "buscar_recurso": 1.0,
+      "buscar_recurso": 1,
       "compartir": 1.3,
       "descansar": 0.9,
       "conversar": 1.3,
