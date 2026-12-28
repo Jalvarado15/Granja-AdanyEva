@@ -20,9 +20,9 @@
     "max_compartir_por_tick": 2
   },
   "decay": {
-    "animo_por_tick": 2,
-    "relacion_sin_interaccion": 2,
-    "extra_aislarse_relacion": 2
+    "animo_por_tick": 3,
+    "relacion_sin_interaccion": 3,
+    "extra_aislarse_relacion": 4
   },
   "zone_regen": {
     "espacio_por_tick": 1,
@@ -30,7 +30,7 @@
     "comida_cosecha_max": 3
   },
   "events_chance": {
-    "prob_evento": 0.2,
+    "prob_evento": 0.15,
     "lluvia_delta_espacio": -5,
     "abundancia_delta_comida": 2
   }

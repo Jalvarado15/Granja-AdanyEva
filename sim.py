@@ -39,6 +39,24 @@ AUTONOMY_DEFAULTS = {
     "ventana_memoria": 6,
 }
 
+DECAY_DEFAULTS = {
+    "animo_por_tick": 0,
+    "relacion_sin_interaccion": 0,
+    "extra_aislarse_relacion": 0,
+}
+
+ZONE_REGEN_DEFAULTS = {
+    "espacio_por_tick": SPACE_REGEN,
+    "comida_cosecha_min": 1,
+    "comida_cosecha_max": 3,
+}
+
+EVENTS_CHANCE_DEFAULTS = {
+    "prob_evento": 0.0,
+    "lluvia_delta_espacio": -5,
+    "abundancia_delta_comida": 2,
+}
+
 
 def load_json(path: Path) -> Any:
     """Lee un JSON (tolera BOM de Windows) o termina con un mensaje claro."""
@@ -235,10 +253,14 @@ def apply_action(
     other: Optional[Agent],
     res: dict[str, int],
     rng: random.Random,
+    zone_regen: Optional[dict[str, Any]] = None,
 ) -> str:
     """Actualiza estados y recursos; devuelve el resultado en texto."""
+    regen = {**ZONE_REGEN_DEFAULTS, **(zone_regen or {})}
     if action == "buscar_recurso":
-        found = rng.randint(1, 3) if res["energia_espacio"] >= SEARCH_SPACE_COST else 0
+        low = max(0, int(regen["comida_cosecha_min"]))
+        high = max(low, int(regen["comida_cosecha_max"]))
+        found = rng.randint(low, high) if res["energia_espacio"] >= SEARCH_SPACE_COST else 0
         res["energia_espacio"] = max(0, res["energia_espacio"] - SEARCH_SPACE_COST)
         res["comida"] += found
         change(agent, energia=-12, animo=2 if found else -5)
@@ -263,10 +285,53 @@ def apply_action(
     return "se apartó un rato"
 
 
+def apply_decay(agent: Agent, action: str, decay_cfg: dict[str, Any]) -> None:
+    """Aplica desgaste pasivo al cierre del turno de cada agente."""
+    social = action in ("conversar", "compartir")
+    animo_decay = int(decay_cfg.get("animo_por_tick", 0))
+    rel_decay = int(decay_cfg.get("relacion_sin_interaccion", 0))
+    extra_iso = int(decay_cfg.get("extra_aislarse_relacion", 0))
+
+    deltas: dict[str, int] = {}
+    if not social and animo_decay > 0:
+        deltas["animo"] = -animo_decay
+    rel_loss = 0
+    if not social and rel_decay > 0:
+        rel_loss += rel_decay
+    if action == "aislarse" and extra_iso > 0:
+        rel_loss += extra_iso
+    if rel_loss > 0:
+        deltas["relacion_con_otros"] = -rel_loss
+    if deltas:
+        change(agent, **deltas)
+
+
+def roll_world_event(
+    res: dict[str, int],
+    space_max: int,
+    events_cfg: dict[str, Any],
+    rng: random.Random,
+) -> Optional[dict[str, Any]]:
+    """Evalúa un evento de entorno al final del tick."""
+    prob = float(events_cfg.get("prob_evento", 0.0))
+    if prob <= 0 or rng.random() >= prob:
+        return None
+    if rng.random() < 0.5:
+        delta = int(events_cfg.get("lluvia_delta_espacio", -5))
+        res["energia_espacio"] = max(0, min(space_max, res["energia_espacio"] + delta))
+        return {"type": "lluvia", "resource": "energia_espacio", "delta": delta}
+    delta = int(events_cfg.get("abundancia_delta_comida", 2))
+    res["comida"] = max(0, res["comida"] + delta)
+    return {"type": "abundancia", "resource": "comida", "delta": delta}
+
+
 def run(world: dict[str, Any], agents: list[Agent], log_path: Path, mode: str) -> Counter:
     rng = random.Random(world["seed"])
     res: dict[str, int] = dict(world["world_resources"])
     space_max = res["energia_espacio"]
+    decay_cfg = {**DECAY_DEFAULTS, **(world.get("decay") or {})}
+    zone_regen_cfg = {**ZONE_REGEN_DEFAULTS, **(world.get("zone_regen") or {})}
+    events_cfg = {**EVENTS_CHANCE_DEFAULTS, **(world.get("events_chance") or {})}
     history: list[Event] = []
     stats: Counter = Counter()
 
@@ -310,7 +375,8 @@ def run(world: dict[str, Any], agents: list[Agent], log_path: Path, mode: str) -
                     )
 
                 before = dict(agent["estado"])
-                result = apply_action(action, agent, other, res, rng)
+                result = apply_action(action, agent, other, res, rng, zone_regen_cfg)
+                apply_decay(agent, action, decay_cfg)
                 social = action in ("compartir", "conversar")
                 episode = {
                     "tick": tick,
@@ -334,10 +400,16 @@ def run(world: dict[str, Any], agents: list[Agent], log_path: Path, mode: str) -
                 events.append(event)
                 history.append(event)
 
-            res["energia_espacio"] = min(space_max, res["energia_espacio"] + SPACE_REGEN)
+            space_regen = int(zone_regen_cfg.get("espacio_por_tick", SPACE_REGEN))
+            res["energia_espacio"] = min(space_max, res["energia_espacio"] + space_regen)
+            world_event = roll_world_event(res, space_max, events_cfg, rng)
+            if world_event:
+                stats["eventos_mundo"] += 1
+
             record = {
                 "tick": tick,
                 "events": events,
+                "world_event": world_event,
                 "world_resources": res,
                 "states": {a["id"]: a["estado"] for a in agents},
             }
@@ -370,7 +442,7 @@ def main() -> None:
     print(f"Simulación: {world['ticks']} ticks, seed {world['seed']}, modo {args.mode}")
     print(f"Comida final: {stats['comida_final']} | Energía del espacio: {stats['espacio_final']}")
     print(f"Comidas: {stats['comidas']} | Acciones forzadas: {stats['forzadas']}")
-    print(f"Cambios de rumbo: {stats['cambios_rumbo']}")
+    print(f"Cambios de rumbo: {stats['cambios_rumbo']} | Eventos del mundo: {stats['eventos_mundo']}")
     for a in agents:
         done = ", ".join(f"{x}={stats[(a['id'], x)]}" for x in world["actions"])
         state = ", ".join(f"{k}={v}" for k, v in a["estado"].items())
