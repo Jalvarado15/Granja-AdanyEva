@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Granja Adán y Eva</title>
+<style>
+:root{--fondo:#1f2e24;--panel:#f1e7c6;--tinta:#2b2118;--madera:#8a5a32;--hoja:#5d9b47;--alerta:#c4503c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fondo);color:var(--panel);font:14px "Segoe UI",system-ui,sans-serif;padding:16px}
+h1{font:700 22px "Cascadia Mono",Consolas,monospace;margin:0 0 12px}
+header,.controles{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+button,select,.archivo{font:inherit;background:var(--panel);color:var(--tinta);border:0;border-bottom:3px solid var(--madera);padding:6px 12px;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+.archivo input{display:block;font-size:12px;max-width:220px}
+:focus-visible{outline:3px solid #ffd35a;outline-offset:2px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:14px;align-items:start}
+canvas{width:100%;height:auto;image-rendering:pixelated;border:4px solid var(--madera)}
+aside{background:var(--panel);color:var(--tinta);padding:12px;border:4px solid var(--madera)}
+h2{font-size:15px;margin:10px 0 4px}
+.fila{display:grid;grid-template-columns:70px 1fr 30px;gap:6px;align-items:center;font-size:12px;margin:3px 0}
+.barra{height:9px;background:#cdbf95}
+.barra i{display:block;height:100%;background:var(--hoja)}
+.barra i.mal{background:var(--alerta)}
+.nota{font-size:12px;margin:6px 0 0;overflow-wrap:anywhere}
+#slider{flex:1;min-width:160px;accent-color:#ffd35a}
+#aviso{color:#ffd35a}
+@media(max-width:760px){main{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<h1>Granja Adán y Eva</h1>
+<header>
+  <label class="archivo">Cargar log (.jsonl)<input id="logFile" type="file" accept=".jsonl"></label>
+  <label class="archivo">Cargar mapa (opcional)<input id="mapFile" type="file" accept=".json"></label>
+  <span id="aviso" role="status">Carga un log de la carpeta logs para empezar.</span>
+</header>
+<div class="controles">
+  <button id="play" disabled>Play</button>
+  <select id="vel" aria-label="Velocidad">
+    <option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option>
+  </select>
+  <input id="slider" type="range" min="0" max="0" value="0" aria-label="Tick" disabled>
+  <output id="tickTxt">Tick –</output>
+</div>
+<main>
+  <canvas id="mapa" aria-label="Mapa de la granja"></canvas>
+  <aside id="panel">Sin datos todavía.</aside>
+</main>
+<script>
+"use strict";
+const DEF={tile_size:32,cols:24,rows:14,zones:{
+  buscar_recurso:{label:"Huerto",x:4,y:10},descansar:{label:"Refugio",x:10,y:4},
+  conversar:{label:"Plaza",x:14,y:9},compartir:{label:"Mesa",x:18,y:5},
+  aislarse:{label:"Orilla",x:20,y:11}}};
+const ICONO={buscar_recurso:"🌽",descansar:"💤",conversar:"💬",compartir:"🤝",aislarse:"🌊"};
+const $=id=>document.getElementById(id);
+const canvas=$("mapa"),ctx=canvas.getContext("2d");
+let mapa=DEF,ticks=[],idx=0,jugando=false,reloj=0,antes=0,T=32,fondo;
+const agentes={};
+
+function rect(g,color,x,y,w,h){g.fillStyle=color;g.fillRect(Math.round(x),Math.round(y),w,h)}
+const centro=z=>({x:(z.x+.5)*T,y:(z.y+.5)*T});
+const zonaDe=accion=>mapa.zones[accion]||mapa.zones.conversar||Object.values(mapa.zones)[0];
+
+function dibujarFondo(){
+  T=mapa.tile_size;
+  canvas.width=mapa.cols*T;canvas.height=mapa.rows*T;
+  fondo=document.createElement("canvas");
+  fondo.width=canvas.width;fondo.height=canvas.height;
+  const g=fondo.getContext("2d");
+  for(let y=0;y<mapa.rows;y++)for(let x=0;x<mapa.cols;x++){
+    rect(g,(x+y)%2?"#69a84f":"#71b055",x*T,y*T,T,T);
+    const n=(x*37+y*91)%11;
+    if(n<4)rect(g,"#4f8a3c",x*T+n*7+3,y*T+(n*13)%26+2,3,5);
+    if(n===7)rect(g,"#f4d35e",x*T+14,y*T+10,4,4);
+  }
+  // Sendero en L desde la plaza a cada zona
+  const hub=zonaDe("conversar");
+  for(const z of Object.values(mapa.zones)){
+    let x=hub.x,y=hub.y;
+    const paso=()=>rect(g,"#c9a66b",x*T+4,y*T+4,T-8+4,T-8+4);
+    paso();
+    while(x!==z.x){x+=Math.sign(z.x-x);paso()}
+    while(y!==z.y){y+=Math.sign(z.y-y);paso()}
+  }
+  for(const [accion,z] of Object.entries(mapa.zones)){
+    const {x,y}=centro(z);
+    if(accion==="buscar_recurso")for(let i=0;i<6;i++){
+      const px=x-36+(i%3)*28,py=y-28+Math.floor(i/3)*26;
+      rect(g,"#7a4b2a",px,py,20,18);rect(g,"#3f7d2c",px+7,py+2,6,12);rect(g,"#f2c14e",px+8,py,4,6);
+    }else if(accion==="descansar"){
+      rect(g,"#8a5a32",x-30,y-20,60,38);rect(g,"#b2432f",x-36,y-34,72,18);rect(g,"#3b2618",x-8,y-2,16,20);
+    }else if(accion==="compartir"){
+      rect(g,"#8a5a32",x-28,y-10,56,20);rect(g,"#5e3b20",x-24,y+10,6,10);rect(g,"#5e3b20",x+18,y+10,6,10);
+      rect(g,"#d64f3a",x-12,y-6,8,8);rect(g,"#f2c14e",x+6,y-6,8,8);
+    }else if(accion==="aislarse"){
+      rect(g,"#d9c58b",x-52,y-4,112,44);rect(g,"#3f86b5",x-44,y+8,104,44);
+      rect(g,"#bfe3f2",x-20,y+18,18,3);rect(g,"#bfe3f2",x+16,y+30,18,3);
+    }else{
+      rect(g,"#b9b5a6",x-30,y-22,60,44);rect(g,"#8f8b7d",x-10,y-10,20,20);rect(g,"#5ab0d6",x-6,y-6,12,12);
+    }
+    g.font="bold 13px Consolas,monospace";g.textAlign="center";
+    const w=g.measureText(z.label).width+12;
+    rect(g,"#2b2118",x-w/2,y-54,w,17);
+    g.fillStyle="#f1e7c6";g.fillText(z.label,x,y-41);
+  }
+}
+
+function sprite(a,id){
+  const x=Math.round(a.x),y=Math.round(a.y),eva=id==="eva";
+  const paso=a.anda?Math.floor(performance.now()/140)%2*3:0;
+  const pelo=eva?"#a8431f":"#3b2618",ropa=eva?"#8e4fa8":"#2f6d9e";
+  rect(ctx,"rgba(0,0,0,.25)",x-10,y+14,20,5);
+  rect(ctx,pelo,x-9,y-22,18,eva?22:9);          // pelo
+  rect(ctx,"#e8b88a",x-7,y-18,14,13);           // cara
+  rect(ctx,"#2b2118",x-4,y-13,3,3);rect(ctx,"#2b2118",x+2,y-13,3,3);
+  rect(ctx,ropa,x-8,y-5,16,14);
+  rect(ctx,"#4a3524",x-7,y+9,5,8-paso);
+  rect(ctx,"#4a3524",x+2,y+9,5,5+paso);
+}
+
+function globo(a,id,alto){
+  if(!a.accion)return;
+  const texto=`${id.slice(0,2).toUpperCase()}: ${ICONO[a.accion]||"❔"} ${a.accion.replace(/_/g," ")}`;
+  ctx.font="bold 12px Consolas,monospace";ctx.textAlign="center";
+  const w=ctx.measureText(texto).width+14;
+  const x=Math.max(w/2+2,Math.min(canvas.width-w/2-2,a.x));
+  const y=Math.max(2,a.y-alto);
+  rect(ctx,"#2b2118",x-w/2-2,y-2,w+4,24);rect(ctx,"#fffaf0",x-w/2,y,w,20);
+  rect(ctx,"#2b2118",a.x-2,y+22,4,4);
+  ctx.fillStyle="#2b2118";ctx.fillText(texto,x,y+14);
+}
+
+function destino(accion,i){
+  const c=centro(zonaDe(accion));
+  return {x:c.x+(i%2?18:-18)+Math.floor(i/2)*12,y:c.y+14};
+}
+
+function fila(padre,nombre,valor,mal){
+  const d=document.createElement("div");d.className="fila";
+  d.innerHTML='<span></span><div class="barra"><i></i></div><span></span>';
+  d.children[0].textContent=nombre;d.children[2].textContent=valor;
+  const i=d.querySelector("i");
+  i.style.width=Math.max(0,Math.min(100,valor))+"%";
+  if(mal)i.className="mal";
+  padre.append(d);
+}
+function texto(padre,etiqueta,t,clase){
+  const e=document.createElement(etiqueta);e.textContent=t;if(clase)e.className=clase;padre.append(e);
+}
+
+function mostrar(n){
+  idx=n;reloj=0;
+  const t=ticks[n],p=$("panel");
+  $("slider").value=n;$("tickTxt").textContent=`Tick ${t.tick} de ${ticks[ticks.length-1].tick}`;
+  p.textContent="";
+  texto(p,"h2",`Comida: ${t.world_resources.comida}`);
+  fila(p,"Espacio",t.world_resources.energia_espacio,false);
+  Object.entries(t.states).forEach(([id,s],i)=>{
+    const ev=t.events.filter(e=>e.agent===id).pop();
+    const a=agentes[id]||(agentes[id]={...destino(ev&&ev.action,i)});
+    a.accion=ev&&ev.action;a.meta=destino(a.accion,i);
+    texto(p,"h2",id==="adan"?"Adán":id==="eva"?"Eva":id);
+    fila(p,"Energía",s.energia,s.energia<=20);
+    fila(p,"Hambre",s.hambre,s.hambre>=20);
+    fila(p,"Ánimo",s.animo,s.animo<=20);
+    fila(p,"Relación",s.relacion_con_otros,s.relacion_con_otros<=20);
+    if(ev)texto(p,"p",(ev.ate?"Comió. ":"")+(ev.forced?`Forzada (${ev.forced}). `:"")+ev.result,"nota");
+  });
+}
+
+function pausar(v){jugando=!v;$("play").textContent=jugando?"Pause":"Play"}
+
+function cuadro(ahora){
+  const dt=Math.min(.05,(ahora-antes)/1000||0),vel=+$("vel").value;antes=ahora;
+  ctx.imageSmoothingEnabled=false;
+  ctx.drawImage(fondo,0,0);
+  const lista=Object.entries(agentes);
+  for(const [id,a] of lista){
+    const dx=a.meta.x-a.x,dy=a.meta.y-a.y,d=Math.hypot(dx,dy),paso=380*vel*dt;
+    a.anda=d>paso;
+    if(a.anda){a.x+=dx/d*paso;a.y+=dy/d*paso}else{a.x=a.meta.x;a.y=a.meta.y}
+    sprite(a,id);
+  }
+  lista.forEach(([id,a],i)=>globo(a,id,52+(i%2)*28));
+  if(jugando){
+    reloj+=dt*vel;
+    if(reloj>=1.8){
+      if(idx<ticks.length-1)mostrar(idx+1);else pausar(true);
+    }
+  }
+  requestAnimationFrame(cuadro);
+}
+
+$("logFile").onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{
+    const datos=(await f.text()).split(/\r?\n/).filter(l=>l.trim()).map((l,i)=>{
+      const o=JSON.parse(l);
+      if(!Array.isArray(o.events)||!o.states||!o.world_resources)throw new Error(`línea ${i+1} incompleta`);
+      return o;
+    });
+    if(!datos.length)throw new Error("el archivo está vacío");
+    pausar(true);ticks=datos;
+    for(const k in agentes)delete agentes[k];
+    $("slider").max=ticks.length-1;$("slider").disabled=$("play").disabled=false;
+    mostrar(0);
+    $("aviso").textContent=`Log cargado: ${f.name}`;
+  }catch(err){$("aviso").textContent=`No se pudo cargar el log: ${err.message}. Elige un .jsonl de sim.py.`}
+};
+
+$("mapFile").onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{
+    const m=JSON.parse((await f.text()).replace(/^\uFEFF/,""));
+    const zonas=Object.values(m.zones||{});
+    if(!(m.tile_size>0&&m.cols>0&&m.rows>0&&zonas.length)||
+       !zonas.every(z=>Number.isInteger(z.x)&&Number.isInteger(z.y)))throw new Error("faltan campos o coordenadas");
+    mapa=m;dibujarFondo();
+    for(const k in agentes)delete agentes[k];
+    if(ticks.length)mostrar(idx);
+    $("aviso").textContent=`Mapa cargado: ${f.name}`;
+  }catch(err){$("aviso").textContent=`Mapa no válido (${err.message}). Se mantiene el anterior.`}
+};
+
+$("play").onclick=()=>{
+  if(!jugando&&idx===ticks.length-1)mostrar(0);
+  pausar(jugando);
+};
+$("slider").oninput=e=>mostrar(+e.target.value);
+
+dibujarFondo();
+requestAnimationFrame(cuadro);
+</script>
+</body>
+</html>

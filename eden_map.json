@@ -1,0 +1,12 @@
+{
+  "tile_size": 32,
+  "cols": 24,
+  "rows": 14,
+  "zones": {
+    "buscar_recurso": { "label": "Huerto", "x": 4, "y": 10 },
+    "descansar": { "label": "Refugio", "x": 10, "y": 4 },
+    "conversar": { "label": "Plaza", "x": 14, "y": 9 },
+    "compartir": { "label": "Mesa", "x": 18, "y": 5 },
+    "aislarse": { "label": "Orilla", "x": 20, "y": 11 }
+  }
+}
