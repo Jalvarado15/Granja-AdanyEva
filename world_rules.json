@@ -1,4 +1,3 @@
-@'
 {
   "version": "0.2-m2",
   "ticks": 20,
@@ -36,4 +35,3 @@
     "abundancia_delta_comida": 2
   }
 }
-'@ | Set-Content -Path .\world_rules.json -Encoding utf8
