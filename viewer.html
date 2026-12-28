@@ -95,8 +95,10 @@ function dibujarFondo(){
       rect(g,"#8a5a32",x-28,y-10,56,20);rect(g,"#5e3b20",x-24,y+10,6,10);rect(g,"#5e3b20",x+18,y+10,6,10);
       rect(g,"#d64f3a",x-12,y-6,8,8);rect(g,"#f2c14e",x+6,y-6,8,8);
     }else if(accion==="aislarse"){
-      rect(g,"#d9c58b",x-52,y-4,112,44);rect(g,"#3f86b5",x-44,y+8,104,44);
-      rect(g,"#bfe3f2",x-20,y+18,18,3);rect(g,"#bfe3f2",x+16,y+30,18,3);
+      // Estanque escalonado: arena alrededor del agua, con sitio para pararse arriba
+      rect(g,"#d9c58b",x-44,y+20,88,56);rect(g,"#d9c58b",x-56,y+30,112,36);
+      rect(g,"#3f86b5",x-36,y+40,72,30);rect(g,"#3f86b5",x-48,y+46,96,18);
+      rect(g,"#bfe3f2",x-24,y+48,16,3);rect(g,"#bfe3f2",x+12,y+60,16,3);
     }else{
       rect(g,"#b9b5a6",x-30,y-22,60,44);rect(g,"#8f8b7d",x-10,y-10,20,20);rect(g,"#5ab0d6",x-6,y-6,12,12);
     }
