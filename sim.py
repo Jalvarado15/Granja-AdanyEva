@@ -32,6 +32,13 @@ SHARE_RELIEF = 10
 SEARCH_SPACE_COST = 3
 SPACE_REGEN = 1
 
+AUTONOMY_DEFAULTS = {
+    "umbral_iniciativa": 60,
+    "cooldown_accion": 2,  # turnos en que una acción usada queda bloqueada
+    "prob_cambio_rumbo": 0.25,
+    "ventana_memoria": 6,
+}
+
 
 def load_json(path: Path) -> Any:
     """Lee un JSON (tolera BOM de Windows) o termina con un mensaje claro."""
@@ -63,6 +70,11 @@ def load_config(root: Path) -> tuple[dict[str, Any], list[Agent]]:
     for a in agents:
         if any(k not in a for k in fields) or any(s not in a["estado"] for s in STATS):
             sys.exit(f"ERROR: {agents_path}: agente incompleto: {a.get('id', '?')}")
+        auto, memory = a.get("autonomia", {}), a.get("memoria", [])
+        if not isinstance(auto, dict) or not isinstance(memory, list):
+            sys.exit(f"ERROR: {agents_path}: 'autonomia' o 'memoria' inválida: {a['id']}")
+        a["autonomia"] = {**AUTONOMY_DEFAULTS, **auto}
+        a["memoria"] = list(memory)
     return world, agents
 
 
@@ -96,6 +108,33 @@ def allowed_actions(
     if res["comida"] <= 0 or shared >= limit:
         actions = [a for a in actions if a != "compartir"]
     return actions or ["descansar"], None
+
+
+def apply_cooldown(agent: Agent, candidates: list[str]) -> list[str]:
+    """Quita las acciones recientes; si no queda ninguna, devuelve todas."""
+    turns = int(agent["autonomia"]["cooldown_accion"])
+    if turns <= 0:
+        return candidates
+    recent = {m.get("action") for m in agent["memoria"][-turns:]}
+    return [a for a in candidates if a not in recent] or candidates
+
+
+def summarize_memory(agent: Agent) -> dict[str, Any]:
+    memory = agent["memoria"]
+    return {
+        "eventos": len(memory),
+        "acciones": dict(Counter(m.get("action") for m in memory)),
+        "delta_animo": sum(m.get("delta_animo", 0) for m in memory),
+        "delta_relacion": sum(m.get("delta_relacion", 0) for m in memory),
+        "recientes": memory[-3:],
+    }
+
+
+def remember(agent: Agent, entry: dict[str, Any]) -> None:
+    """Guarda el episodio y recorta a ventana_memoria."""
+    window = max(0, int(agent["autonomia"]["ventana_memoria"]))
+    memory = agent["memoria"] + [entry]
+    agent["memoria"] = memory[-window:] if window else []
 
 
 def score_action(
@@ -152,24 +191,41 @@ def decide_action_mock(
     other: Optional[Agent],
     last: Optional[Event],
     rng: random.Random,
-) -> str:
-    """Máxima puntuación con ruido reproducible."""
-    return max(
-        candidates,
-        key=lambda a: score_action(a, agent, res, other, last) * rng.uniform(0.75, 1.25),
-    )
+) -> tuple[str, bool]:
+    """Elige por puntuación; con iniciativa puede cambiar de rumbo.
+
+    Devuelve (acción, cambió_de_rumbo).
+    """
+    scores = {
+        a: score_action(a, agent, res, other, last) * rng.uniform(0.75, 1.25)
+        for a in candidates
+    }
+    best = max(scores, key=scores.__getitem__)
+    auto = agent["autonomia"]
+    initiative = (agent["estado"]["energia"] + agent["estado"]["animo"]) / 2
+    if (
+        len(scores) > 1
+        and initiative >= auto["umbral_iniciativa"]
+        and rng.random() < auto["prob_cambio_rumbo"]
+    ):
+        rest = [a for a in candidates if a != best]
+        return rng.choices(rest, weights=[scores[a] for a in rest])[0], True
+    return best, False
 
 
 def decide_action_llm_stub(context: dict[str, Any], candidates: list[str]) -> Optional[str]:
-    """Punto de enchufe para un LLM.
+    """Punto de enchufe para un LLM (sin red).
 
-    context: {"tick", "agent", "world_resources", "hard_rules", "last_other_event"}
-    candidates: acciones que ya cumplen las hard_rules.
+    context: {"tick", "agent", "world_resources", "hard_rules",
+              "last_other_event", "memory_summary"}
+    memory_summary: {"eventos", "acciones", "delta_animo", "delta_relacion", "recientes"}
+    candidates: acciones que ya cumplen hard_rules y cooldown.
 
     Implementación futura: enviar ambos como JSON a la API (con urllib.request,
     clave en una variable de entorno y timeout) y devolver el nombre de la acción.
     Si devuelve None o algo fuera de candidates, se usa la decisión mock.
     """
+    _memory_summary = context.get("memory_summary", {})  # disponible para el prompt
     return None
 
 
@@ -238,24 +294,42 @@ def run(world: dict[str, Any], agents: list[Agent], log_path: Path, mode: str) -
                     stats["comidas"] += 1
 
                 candidates, forced = allowed_actions(agent, world, res, shared)
-                action = None
+                if not forced:
+                    candidates = apply_cooldown(agent, candidates)
+                action, changed = None, False
                 if mode == "llm" and not forced:
                     context = {
                         "tick": tick, "agent": agent, "world_resources": res,
                         "hard_rules": world["hard_rules"], "last_other_event": last,
+                        "memory_summary": summarize_memory(agent),
                     }
                     action = decide_action_llm_stub(context, candidates)
                 if action not in candidates:
-                    action = decide_action_mock(agent, candidates, res, other, last, rng)
+                    action, changed = decide_action_mock(
+                        agent, candidates, res, other, last, rng
+                    )
 
+                before = dict(agent["estado"])
                 result = apply_action(action, agent, other, res, rng)
+                social = action in ("compartir", "conversar")
+                episode = {
+                    "tick": tick,
+                    "action": action,
+                    "other": other["id"] if social and other else None,
+                    "delta_animo": agent["estado"]["animo"] - before["animo"],
+                    "delta_relacion": (
+                        agent["estado"]["relacion_con_otros"] - before["relacion_con_otros"]
+                    ),
+                }
+                remember(agent, episode)
+                stats["cambios_rumbo"] += changed
                 shared += action == "compartir"
                 stats[(agent["id"], action)] += 1
                 stats["forzadas"] += bool(forced)
 
                 event: Event = {
                     "agent": agent["id"], "action": action, "forced": forced,
-                    "ate": ate, "result": result,
+                    "ate": ate, "result": result, "cambio_rumbo": changed, "memoria": episode,
                 }
                 events.append(event)
                 history.append(event)
@@ -296,6 +370,7 @@ def main() -> None:
     print(f"Simulación: {world['ticks']} ticks, seed {world['seed']}, modo {args.mode}")
     print(f"Comida final: {stats['comida_final']} | Energía del espacio: {stats['espacio_final']}")
     print(f"Comidas: {stats['comidas']} | Acciones forzadas: {stats['forzadas']}")
+    print(f"Cambios de rumbo: {stats['cambios_rumbo']}")
     for a in agents:
         done = ", ".join(f"{x}={stats[(a['id'], x)]}" for x in world["actions"])
         state = ", ".join(f"{k}={v}" for k, v in a["estado"].items())
