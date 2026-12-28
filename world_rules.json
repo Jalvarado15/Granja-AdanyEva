@@ -1,0 +1,22 @@
+{
+  "version": "0.1-mvp",
+  "ticks": 20,
+  "seed": 42,
+  "world_resources": {
+    "comida": 10,
+    "energia_espacio": 100
+  },
+  "actions": [
+    "buscar_recurso",
+    "compartir",
+    "descansar",
+    "conversar",
+    "aislarse"
+  ],
+  "hard_rules": {
+    "hambre_critica": 20,
+    "energia_critica": 20,
+    "forzar_supervivencia_si_comida_cero": true,
+    "max_compartir_por_tick": 2
+  }
+}
