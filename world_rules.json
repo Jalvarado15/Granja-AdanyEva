@@ -1,5 +1,6 @@
+@'
 {
-  "version": "0.1-mvp",
+  "version": "0.2-m2",
   "ticks": 20,
   "seed": 42,
   "world_resources": {
@@ -18,5 +19,21 @@
     "energia_critica": 20,
     "forzar_supervivencia_si_comida_cero": true,
     "max_compartir_por_tick": 2
+  },
+  "decay": {
+    "animo_por_tick": 2,
+    "relacion_sin_interaccion": 2,
+    "extra_aislarse_relacion": 2
+  },
+  "zone_regen": {
+    "espacio_por_tick": 1,
+    "comida_cosecha_min": 1,
+    "comida_cosecha_max": 3
+  },
+  "events_chance": {
+    "prob_evento": 0.2,
+    "lluvia_delta_espacio": -5,
+    "abundancia_delta_comida": 2
   }
 }
+'@ | Set-Content -Path .\world_rules.json -Encoding utf8
